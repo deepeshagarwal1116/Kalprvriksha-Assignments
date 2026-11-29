@@ -1,3 +1,7 @@
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +11,13 @@
 #define NAME_LIMIT 50
 #define TEAM_ROSTER_CAP 50
 #define ID_UPPER_BOUND 1000
+#define INPUT_BUFFER_SIZE 128
+
+typedef enum {
+    INPUT_OK,
+    INPUT_INVALID,
+    INPUT_EOF
+} InputStatus;
 
 typedef enum {
     ROLE_NONE = 0,
@@ -46,7 +57,7 @@ typedef struct {
 
 typedef struct {
     PlayerRecord *node;
-    int squadIdx;
+    int squadIdx;   // which squad the node came from, used for the team name
 } MergeSlot;
 
 static const char *ROLE_LABELS[] = { "Unknown", "Batsman", "Bowler", "All-rounder" };
@@ -57,19 +68,76 @@ static void flushInputBuffer() {
     while ((ch = getchar()) != '\n' && ch != EOF) {}
 }
 
-static int resolveTeamId(const char *teamTitle) {
-    static const struct {
-        const char *name;
-        int id;
-    } teamDirectory[TOTAL_TEAMS] = {
-        {"India", 1}, {"Australia", 2}, {"England", 3}, {"Pakistan", 4},
-        {"New Zealand", 5}, {"South Africa", 6}, {"Bangladesh", 7},
-        {"Sri Lanka", 8}, {"Afghanistan", 9}, {"West Indies", 10}
-    };
+// reads one line without its newline; a line longer than the buffer is discarded
+static InputStatus readLine(char *buffer, int size) {
+    fflush(stdout);
+    if (fgets(buffer, size, stdin) == NULL) {
+        return INPUT_EOF;
+    }
 
-    for (int i = 0; i < TOTAL_TEAMS; i++) {
-        if (strcmp(teamTitle, teamDirectory[i].name) == 0) {
-            return teamDirectory[i].id;
+    char *newline = strchr(buffer, '\n');
+    if (newline != NULL) {
+        *newline = '\0';
+    } else if (!feof(stdin)) {
+        flushInputBuffer();
+        return INPUT_INVALID;
+    }
+
+    size_t length = strlen(buffer);
+    if (length > 0 && buffer[length - 1] == '\r') {
+        buffer[length - 1] = '\0';
+    }
+    return INPUT_OK;
+}
+
+static int isBlankText(const char *text) {
+    while (isspace((unsigned char)*text)) {
+        text++;
+    }
+    return *text == '\0';
+}
+
+static InputStatus readInt(int *value) {
+    char line[INPUT_BUFFER_SIZE];
+    InputStatus status = readLine(line, sizeof(line));
+    if (status != INPUT_OK) {
+        return status;
+    }
+
+    char *end;
+    errno = 0;
+    long parsed = strtol(line, &end, 10);
+    if (end == line || !isBlankText(end) || errno == ERANGE || parsed < INT_MIN || parsed > INT_MAX) {
+        return INPUT_INVALID;
+    }
+
+    *value = (int)parsed;
+    return INPUT_OK;
+}
+
+static InputStatus readFloat(float *value) {
+    char line[INPUT_BUFFER_SIZE];
+    InputStatus status = readLine(line, sizeof(line));
+    if (status != INPUT_OK) {
+        return status;
+    }
+
+    char *end;
+    errno = 0;
+    float parsed = strtof(line, &end);
+    if (end == line || !isBlankText(end) || errno == ERANGE || !isfinite(parsed)) {
+        return INPUT_INVALID;
+    }
+
+    *value = parsed;
+    return INPUT_OK;
+}
+
+// team IDs follow the order of teams[] in Players_data.h: teams[0] is ID 1
+static int resolveTeamId(const char *teamTitle) {
+    for (int i = 0; i < teamCount; i++) {
+        if (strcmp(teamTitle, teams[i]) == 0) {
+            return i + 1;
         }
     }
     return -1;
@@ -170,25 +238,18 @@ static void attachPlayerToSquad(TeamSquad *squad, PlayerRecord *newRec) {
 }
 
 static void bootstrapLeagueData(LeagueRegistry *reg) {
-    reg->count = TOTAL_TEAMS;
+    reg->count = (teamCount < TOTAL_TEAMS) ? teamCount : TOTAL_TEAMS;
 
-    for (int i = 0; i < TOTAL_TEAMS; i++) {
+    for (int i = 0; i < reg->count; i++) {
         reg->squads[i].id = i + 1;
-        reg->squads[i].title[0] = '\0';
+        strncpy(reg->squads[i].title, teams[i], NAME_LIMIT);
+        reg->squads[i].title[NAME_LIMIT] = '\0';
         reg->squads[i].rosterCount = 0;
         reg->squads[i].avgBatStrikeRate = 0.0f;
         reg->squads[i].cumulativeBatSR = 0.0;
         reg->squads[i].activeBatters = 0;
         for (int r = 0; r < 3; r++) {
             reg->squads[i].roleLists[r] = NULL;
-        }
-    }
-
-    for (int i = 0; i < teamCount; i++) {
-        int id = resolveTeamId(teams[i]);
-        if (id >= 1 && id <= TOTAL_TEAMS) {
-            strncpy(reg->squads[id - 1].title, teams[i], NAME_LIMIT);
-            reg->squads[id - 1].title[NAME_LIMIT] = '\0';
         }
     }
 
@@ -226,12 +287,11 @@ static void renderTableBanner(int showTeamCol) {
     }
 }
 
-static void renderPlayerLine(const LeagueRegistry *reg, const PlayerRecord *p, int showTeamCol) {
-    if (showTeamCol) {
-        int sIdx = locateSquadIndex(reg, p->teamId);
-        const char *tName = (sIdx >= 0) ? reg->squads[sIdx].title : "N/A";
+// prints one row; pass a team name to include the Team column, or NULL to leave it out
+static void renderPlayerLine(const PlayerRecord *p, const char *teamName) {
+    if (teamName != NULL) {
         printf("%-6d %-24.24s %-15.15s %-13s %-8d %-8.1f %-7.1f %-6d %-8.1f %-11.2f\n",
-               p->id, p->fullName, tName, ROLE_LABELS[p->role],
+               p->id, p->fullName, teamName, ROLE_LABELS[p->role],
                p->runs, p->batAvg, p->strikeRate, p->wickets, p->economy, p->perfScore);
     } else {
         printf("%-6d %-24.24s %-13s %-8d %-8.1f %-7.1f %-6d %-8.1f %-11.2f\n",
@@ -243,32 +303,39 @@ static void renderPlayerLine(const LeagueRegistry *reg, const PlayerRecord *p, i
 static PlayerRole promptForRole() {
     int choice;
     printf("Select Role (1-Batsman, 2-Bowler, 3-All-rounder): ");
-    if (scanf("%d", &choice) != 1 || choice < 1 || choice > 3) {
-        flushInputBuffer();
+    if (readInt(&choice) != INPUT_OK || choice < 1 || choice > 3) {
         printf("Invalid role selection.\n");
         return ROLE_NONE;
     }
     return (PlayerRole)choice;
 }
 
-
-static void featureRegisterPlayer(LeagueRegistry *reg) {
-    int teamId, playerId, runs, wkts;
-    float avg, sr, econ;
-    char playerName[NAME_LIMIT + 1];
-
-    printf("Enter Team ID (1-%d): ", TOTAL_TEAMS);
-    if (scanf("%d", &teamId) != 1) {
-        flushInputBuffer();
+// reads a team ID and returns its squad index, or -1 after printing an error
+static int promptForSquad(const LeagueRegistry *reg) {
+    int teamId;
+    printf("Enter Team ID (1-%d): ", reg->count);
+    if (readInt(&teamId) != INPUT_OK) {
         printf("Invalid Team ID input.\n");
-        return;
+        return -1;
     }
 
     int squadIdx = locateSquadIndex(reg, teamId);
     if (squadIdx == -1) {
         printf("Team ID %d does not exist.\n", teamId);
+    }
+    return squadIdx;
+}
+
+static void featureRegisterPlayer(LeagueRegistry *reg) {
+    int playerId, runs, wkts;
+    float avg, sr, econ;
+    char playerName[INPUT_BUFFER_SIZE];
+
+    int squadIdx = promptForSquad(reg);
+    if (squadIdx == -1) {
         return;
     }
+    int teamId = reg->squads[squadIdx].id;
 
     if (reg->squads[squadIdx].rosterCount >= TEAM_ROSTER_CAP) {
         printf("Squad %s is full (Max %d players).\n", reg->squads[squadIdx].title, TEAM_ROSTER_CAP);
@@ -276,8 +343,7 @@ static void featureRegisterPlayer(LeagueRegistry *reg) {
     }
 
     printf("Enter Player ID (1-%d): ", ID_UPPER_BOUND);
-    if (scanf("%d", &playerId) != 1 || playerId < 1 || playerId > ID_UPPER_BOUND) {
-        flushInputBuffer();
+    if (readInt(&playerId) != INPUT_OK || playerId < 1 || playerId > ID_UPPER_BOUND) {
         printf("Player ID must be between 1 and %d.\n", ID_UPPER_BOUND);
         return;
     }
@@ -288,9 +354,17 @@ static void featureRegisterPlayer(LeagueRegistry *reg) {
     }
 
     printf("Enter Player Name: ");
-    if (scanf(" %50[^\n]", playerName) != 1) {
-        flushInputBuffer();
+    if (readLine(playerName, sizeof(playerName)) != INPUT_OK) {
         printf("Invalid name entered.\n");
+        return;
+    }
+
+    char *name = playerName;
+    while (isspace((unsigned char)*name)) {
+        name++;
+    }
+    if (*name == '\0' || strlen(name) > NAME_LIMIT) {
+        printf("Name must be 1-%d characters.\n", NAME_LIMIT);
         return;
     }
 
@@ -298,41 +372,36 @@ static void featureRegisterPlayer(LeagueRegistry *reg) {
     if (role == ROLE_NONE) return;
 
     printf("Total Runs: ");
-    if (scanf("%d", &runs) != 1 || runs < 0) {
-        flushInputBuffer();
+    if (readInt(&runs) != INPUT_OK || runs < 0) {
         printf("Invalid runs value.\n");
         return;
     }
 
     printf("Batting Average: ");
-    if (scanf("%f", &avg) != 1 || avg < 0.0f) {
-        flushInputBuffer();
+    if (readFloat(&avg) != INPUT_OK || avg < 0.0f) {
         printf("Invalid batting average.\n");
         return;
     }
 
     printf("Strike Rate: ");
-    if (scanf("%f", &sr) != 1 || sr < 0.0f) {
-        flushInputBuffer();
+    if (readFloat(&sr) != INPUT_OK || sr < 0.0f) {
         printf("Invalid strike rate.\n");
         return;
     }
 
     printf("Wickets: ");
-    if (scanf("%d", &wkts) != 1 || wkts < 0) {
-        flushInputBuffer();
+    if (readInt(&wkts) != INPUT_OK || wkts < 0) {
         printf("Invalid wickets value.\n");
         return;
     }
 
     printf("Economy Rate: ");
-    if (scanf("%f", &econ) != 1 || econ < 0.0f) {
-        flushInputBuffer();
+    if (readFloat(&econ) != INPUT_OK || econ < 0.0f) {
         printf("Invalid economy rate.\n");
         return;
     }
 
-    PlayerRecord *newPlayer = allocatePlayer(playerId, playerName, teamId, role, runs, avg, sr, wkts, econ);
+    PlayerRecord *newPlayer = allocatePlayer(playerId, name, teamId, role, runs, avg, sr, wkts, econ);
     if (!newPlayer) return;
 
     attachPlayerToSquad(&reg->squads[squadIdx], newPlayer);
@@ -341,17 +410,8 @@ static void featureRegisterPlayer(LeagueRegistry *reg) {
 }
 
 static void featureShowSquadRoster(const LeagueRegistry *reg) {
-    int teamId;
-    printf("Enter Team ID (1-%d): ", TOTAL_TEAMS);
-    if (scanf("%d", &teamId) != 1) {
-        flushInputBuffer();
-        printf("Invalid input.\n");
-        return;
-    }
-
-    int squadIdx = locateSquadIndex(reg, teamId);
+    int squadIdx = promptForSquad(reg);
     if (squadIdx == -1) {
-        printf("Team not found.\n");
         return;
     }
 
@@ -362,7 +422,7 @@ static void featureShowSquadRoster(const LeagueRegistry *reg) {
     for (int r = 0; r < 3; r++) {
         const PlayerRecord *curr = squad->roleLists[r];
         while (curr != NULL) {
-            renderPlayerLine(reg, curr, 0);
+            renderPlayerLine(curr, NULL);
             curr = curr->next;
         }
     }
@@ -398,17 +458,9 @@ static void featureRankTeamsByStrikeRate(const LeagueRegistry *reg) {
 }
 
 static void featureShowTopKInSquad(const LeagueRegistry *reg) {
-    int teamId, k;
-    printf("Enter Team ID (1-%d): ", TOTAL_TEAMS);
-    if (scanf("%d", &teamId) != 1) {
-        flushInputBuffer();
-        printf("Invalid input.\n");
-        return;
-    }
-
-    int squadIdx = locateSquadIndex(reg, teamId);
+    int k;
+    int squadIdx = promptForSquad(reg);
     if (squadIdx == -1) {
-        printf("Team not found.\n");
         return;
     }
 
@@ -416,8 +468,7 @@ static void featureShowTopKInSquad(const LeagueRegistry *reg) {
     if (role == ROLE_NONE) return;
 
     printf("Enter K (number of top players): ");
-    if (scanf("%d", &k) != 1 || k <= 0) {
-        flushInputBuffer();
+    if (readInt(&k) != INPUT_OK || k <= 0) {
         printf("K must be greater than 0.\n");
         return;
     }
@@ -434,7 +485,7 @@ static void featureShowTopKInSquad(const LeagueRegistry *reg) {
     renderTableBanner(0);
     int printed = 0;
     while (curr != NULL && printed < k) {
-        renderPlayerLine(reg, curr, 0);
+        renderPlayerLine(curr, NULL);
         curr = curr->next;
         printed++;
     }
@@ -498,7 +549,7 @@ static void featureMergeAllByRole(const LeagueRegistry *reg) {
     int totalShown = 0;
     while (heapLen > 0) {
         MergeSlot top = heap[0];
-        renderPlayerLine(reg, top.node, 1);
+        renderPlayerLine(top.node, reg->squads[top.squadIdx].title);
         totalShown++;
 
         if (top.node->next != NULL) {
@@ -549,8 +600,13 @@ int main() {
         printf("============================================================\n");
         printf("Choose an option: ");
 
-        if (scanf("%d", &option) != 1) {
-            flushInputBuffer();
+        InputStatus status = readInt(&option);
+        if (status == INPUT_EOF) {
+            printf("\nEnd of input.\n");
+            break;
+        }
+        if (status == INPUT_INVALID) {
+            option = 0;
             printf("Invalid input. Enter a number between 1 and 6.\n");
             continue;
         }
@@ -572,8 +628,6 @@ int main() {
                 featureMergeAllByRole(&registry);
                 break;
             case 6:
-                releaseLeagueMemory(&registry);
-                printf("All allocated memory freed!\n");
                 break;
             default:
                 printf("Option out of range. Please choose 1-6.\n");
@@ -581,5 +635,7 @@ int main() {
         }
     }
 
+    releaseLeagueMemory(&registry);
+    printf("All allocated memory freed!\n");
     return 0;
 }
