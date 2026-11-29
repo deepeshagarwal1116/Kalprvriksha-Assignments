@@ -37,7 +37,8 @@ typedef struct PlayerRecord {
     int wickets;
     float economy;
     float perfScore;
-    struct PlayerRecord *next;
+    struct PlayerRecord *next;        // role list, sorted by performance index
+    struct PlayerRecord *rosterNext;  // team roster, in the order players were added
 } PlayerRecord;
 
 typedef struct {
@@ -48,6 +49,8 @@ typedef struct {
     double cumulativeBatSR;
     int activeBatters;
     PlayerRecord *roleLists[3];
+    PlayerRecord *rosterHead;
+    PlayerRecord *rosterTail;
 } TeamSquad;
 
 typedef struct {
@@ -215,6 +218,7 @@ static PlayerRecord *allocatePlayer(int id, const char *name, int teamId, Player
     rec->economy = econ;
     rec->perfScore = computePerformanceScore(role, avg, sr, wkts, econ);
     rec->next = NULL;
+    rec->rosterNext = NULL;
 
     return rec;
 }
@@ -228,6 +232,13 @@ static void attachPlayerToSquad(TeamSquad *squad, PlayerRecord *newRec) {
     }
     newRec->next = *tracer;
     *tracer = newRec;
+
+    if (squad->rosterTail != NULL) {
+        squad->rosterTail->rosterNext = newRec;
+    } else {
+        squad->rosterHead = newRec;
+    }
+    squad->rosterTail = newRec;
 
     squad->rosterCount++;
     if (newRec->role == ROLE_BATSMAN || newRec->role == ROLE_ALLROUNDER) {
@@ -251,6 +262,8 @@ static void bootstrapLeagueData(LeagueRegistry *reg) {
         for (int r = 0; r < 3; r++) {
             reg->squads[i].roleLists[r] = NULL;
         }
+        reg->squads[i].rosterHead = NULL;
+        reg->squads[i].rosterTail = NULL;
     }
 
     for (int i = 0; i < playerCount; i++) {
@@ -419,12 +432,10 @@ static void featureShowSquadRoster(const LeagueRegistry *reg) {
     printf("\nRoster for Team %s (ID: %d)\n", squad->title, squad->id);
     renderTableBanner(0);
 
-    for (int r = 0; r < 3; r++) {
-        const PlayerRecord *curr = squad->roleLists[r];
-        while (curr != NULL) {
-            renderPlayerLine(curr, NULL);
-            curr = curr->next;
-        }
+    const PlayerRecord *curr = squad->rosterHead;
+    while (curr != NULL) {
+        renderPlayerLine(curr, NULL);
+        curr = curr->rosterNext;
     }
 
     printf("\nTotal Players: %d | Average Batting Strike Rate: %.2f\n",
@@ -577,6 +588,8 @@ static void releaseLeagueMemory(LeagueRegistry *reg) {
             }
             reg->squads[t].roleLists[r] = NULL;
         }
+        reg->squads[t].rosterHead = NULL;
+        reg->squads[t].rosterTail = NULL;
     }
 }
 
