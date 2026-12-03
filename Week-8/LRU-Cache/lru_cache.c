@@ -1,3 +1,4 @@
+#include <assert.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -28,12 +29,12 @@ typedef struct {
 
 /* ---------- hash map: key -> queue node ---------- */
 
-int hashKey(const LRUCache *cache, int key)
+static int hashKey(const LRUCache *cache, int key)
 {
     return (int)((unsigned int)key % (unsigned int)cache->bucketCount);
 }
 
-QueueNode *hashFind(const LRUCache *cache, int key)
+static QueueNode *hashFind(const LRUCache *cache, int key)
 {
     QueueNode *node = cache->buckets[hashKey(cache, key)];
     while (node != NULL && node->key != key) {
@@ -42,14 +43,14 @@ QueueNode *hashFind(const LRUCache *cache, int key)
     return node;
 }
 
-void hashInsert(LRUCache *cache, QueueNode *node)
+static void hashInsert(LRUCache *cache, QueueNode *node)
 {
     int bucket = hashKey(cache, node->key);
     node->hashNext = cache->buckets[bucket];
     cache->buckets[bucket] = node;
 }
 
-void hashRemove(LRUCache *cache, const QueueNode *node)
+static void hashRemove(LRUCache *cache, const QueueNode *node)
 {
     QueueNode **link = &cache->buckets[hashKey(cache, node->key)];
     while (*link != NULL && *link != node) {
@@ -62,7 +63,7 @@ void hashRemove(LRUCache *cache, const QueueNode *node)
 
 /* ---------- queue: doubly linked list, front = MRU, rear = LRU ---------- */
 
-void queueUnlink(LRUCache *cache, QueueNode *node)
+static void queueUnlink(LRUCache *cache, QueueNode *node)
 {
     if (node->prev != NULL) {
         node->prev->next = node->next;
@@ -80,7 +81,7 @@ void queueUnlink(LRUCache *cache, QueueNode *node)
     node->next = NULL;
 }
 
-void queuePushFront(LRUCache *cache, QueueNode *node)
+static void queuePushFront(LRUCache *cache, QueueNode *node)
 {
     node->prev = NULL;
     node->next = cache->front;
@@ -93,7 +94,7 @@ void queuePushFront(LRUCache *cache, QueueNode *node)
     cache->front = node;
 }
 
-void moveToFront(LRUCache *cache, QueueNode *node)
+static void moveToFront(LRUCache *cache, QueueNode *node)
 {
     if (cache->front == node) {
         return;
@@ -102,14 +103,16 @@ void moveToFront(LRUCache *cache, QueueNode *node)
     queuePushFront(cache, node);
 }
 
-void freeQueueNode(QueueNode *node)
+static void freeQueueNode(QueueNode *node)
 {
     free(node->data);
     free(node);
 }
 
-void evictLeastRecent(LRUCache *cache)
+static void evictLeastRecent(LRUCache *cache)
 {
+    assert(cache->rear != NULL);
+
     QueueNode *victim = cache->rear;
     hashRemove(cache, victim);
     queueUnlink(cache, victim);
@@ -117,7 +120,7 @@ void evictLeastRecent(LRUCache *cache)
     cache->size--;
 }
 
-char *copyString(const char *text)
+static char *copyString(const char *text)
 {
     char *copy = malloc(strlen(text) + 1);
     if (copy != NULL) {
@@ -128,7 +131,7 @@ char *copyString(const char *text)
 
 /* ---------- cache operations ---------- */
 
-LRUCache *createCache(int capacity)
+static LRUCache *createCache(int capacity)
 {
     LRUCache *cache = malloc(sizeof(LRUCache));
     if (cache == NULL) {
@@ -149,7 +152,7 @@ LRUCache *createCache(int capacity)
 }
 
 // returns the data for `key` and marks it most recently used, or NULL if absent
-const char *get(LRUCache *cache, int key)
+static const char *get(LRUCache *cache, int key)
 {
     QueueNode *node = hashFind(cache, key);
     if (node == NULL) {
@@ -161,7 +164,7 @@ const char *get(LRUCache *cache, int key)
 }
 
 // returns 0 on success, -1 if memory ran out (the cache is then unchanged)
-int put(LRUCache *cache, int key, const char *data)
+static int put(LRUCache *cache, int key, const char *data)
 {
     char *dataCopy = copyString(data);
     if (dataCopy == NULL) {
@@ -194,7 +197,7 @@ int put(LRUCache *cache, int key, const char *data)
     return 0;
 }
 
-void freeCache(LRUCache *cache)
+static void freeCache(LRUCache *cache)
 {
     if (cache == NULL) {
         return;
@@ -212,7 +215,7 @@ void freeCache(LRUCache *cache)
 
 /* ---------- input handling ---------- */
 
-void clearInputLine(void)
+static void clearInputLine(void)
 {
     int ch;
     while ((ch = getchar()) != '\n' && ch != EOF) {
@@ -220,7 +223,7 @@ void clearInputLine(void)
 }
 
 // reads one line without its newline; returns 1 on success, 0 if too long (discarded), -1 on EOF
-int readLine(char *buffer, int size)
+static int readLine(char *buffer, int size)
 {
     if (fgets(buffer, size, stdin) == NULL) {
         return -1;
@@ -242,7 +245,7 @@ int readLine(char *buffer, int size)
 }
 
 // splits off the next whitespace-separated word; returns NULL when none is left
-char *nextToken(char **cursor)
+static char *nextToken(char **cursor)
 {
     char *p = *cursor;
     while (isspace((unsigned char)*p)) {
@@ -266,7 +269,7 @@ char *nextToken(char **cursor)
     return start;
 }
 
-int parseInt(const char *text, int *value)
+static int parseInt(const char *text, int *value)
 {
     char *end;
     errno = 0;
@@ -279,60 +282,74 @@ int parseInt(const char *text, int *value)
     return 1;
 }
 
-void handleCreate(LRUCache **cache, char *args)
+static void handleCreate(LRUCache **cache, char *args)
 {
     char *sizeText = nextToken(&args);
     int capacity;
 
     if (sizeText == NULL || nextToken(&args) != NULL || !parseInt(sizeText, &capacity)) {
-        fprintf(stderr, "Usage: createCache <size>\n");
+        printf("Usage: createCache <size>\n");
         return;
     }
     if (capacity < MIN_CAPACITY || capacity > MAX_CAPACITY) {
-        fprintf(stderr, "Capacity must be between %d and %d.\n", MIN_CAPACITY, MAX_CAPACITY);
+        printf("Capacity must be between %d and %d.\n", MIN_CAPACITY, MAX_CAPACITY);
         return;
     }
-    if (*cache != NULL) {
-        fprintf(stderr, "Cache already created.\n");
+    // a second createCache replaces the old cache; the old one is kept if the new one can't be made
+    LRUCache *newCache = createCache(capacity);
+    if (newCache == NULL) {
+        printf("Memory allocation failed.\n");
         return;
     }
 
-    *cache = createCache(capacity);
-    if (*cache == NULL) {
-        fprintf(stderr, "Memory allocation failed.\n");
-    }
+    freeCache(*cache);
+    *cache = newCache;
 }
 
-void handlePut(LRUCache *cache, char *args)
+// trims leading and trailing whitespace in place
+static char *trim(char *text)
+{
+    while (isspace((unsigned char)*text)) {
+        text++;
+    }
+
+    size_t length = strlen(text);
+    while (length > 0 && isspace((unsigned char)text[length - 1])) {
+        text[--length] = '\0';
+    }
+    return text;
+}
+
+static void handlePut(LRUCache *cache, char *args)
 {
     char *keyText = nextToken(&args);
-    char *data = nextToken(&args);
+    char *data = trim(args);  // the rest of the line, so values may contain spaces
     int key;
 
-    if (keyText == NULL || data == NULL || nextToken(&args) != NULL || !parseInt(keyText, &key)) {
-        fprintf(stderr, "Usage: put <key> <data>\n");
+    if (keyText == NULL || *data == '\0' || !parseInt(keyText, &key)) {
+        printf("Usage: put <key> <data>\n");
         return;
     }
     if (cache == NULL) {
-        fprintf(stderr, "Create the cache first: createCache <size>\n");
+        printf("Create the cache first: createCache <size>\n");
         return;
     }
     if (put(cache, key, data) != 0) {
-        fprintf(stderr, "Memory allocation failed.\n");
+        printf("Memory allocation failed.\n");
     }
 }
 
-void handleGet(LRUCache *cache, char *args)
+static void handleGet(LRUCache *cache, char *args)
 {
     char *keyText = nextToken(&args);
     int key;
 
     if (keyText == NULL || nextToken(&args) != NULL || !parseInt(keyText, &key)) {
-        fprintf(stderr, "Usage: get <key>\n");
+        printf("Usage: get <key>\n");
         return;
     }
     if (cache == NULL) {
-        fprintf(stderr, "Create the cache first: createCache <size>\n");
+        printf("Create the cache first: createCache <size>\n");
         return;
     }
 
@@ -351,7 +368,7 @@ int main(void)
             break;
         }
         if (status == 0) {
-            fprintf(stderr, "Input line too long.\n");
+            printf("Input line too long.\n");
             continue;
         }
 
@@ -370,7 +387,7 @@ int main(void)
         } else if (strcmp(command, "get") == 0) {
             handleGet(cache, cursor);
         } else {
-            fprintf(stderr, "Unknown command '%s'. Commands: createCache, put, get, exit\n", command);
+            printf("Unknown command '%s'. Commands: createCache, put, get, exit\n", command);
         }
     }
 
