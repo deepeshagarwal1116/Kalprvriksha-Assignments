@@ -1,3 +1,11 @@
+/*
+ * FCFS based OS process scheduling simulator.
+ *
+ * Each tick sleeps TICK_SECONDS seconds (1 by default, as the spec asks for sleep(1)).
+ * For quick testing, build without the delay:
+ *     gcc -DTICK_SECONDS=0 fcfs_scheduler.c -o fcfs_scheduler
+ */
+
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -27,6 +35,12 @@ typedef enum {
     STATE_TERMINATED
 } ProcessState;
 
+typedef enum {
+    ADD_OK,
+    ADD_INVALID,
+    ADD_NO_MEMORY
+} AddResult;
+
 typedef struct PCB {
     int pid;
     char name[NAME_LIMIT + 1];
@@ -35,7 +49,7 @@ typedef struct PCB {
     int ioDuration;      // 0 means the process does no I/O
     int executedTime;
     int ioRemaining;
-    int ioDone;
+    int ioStarted;
     ProcessState state;
     int completionTime;
     int wasKilled;
@@ -218,11 +232,11 @@ static void updateRunningProcess(Scheduler *scheduler)
         scheduler->running = NULL;
         terminateProcess(scheduler, pcb, scheduler->clock + 1, 0);
         printf("[t=%d] %s (%d) completed\n", scheduler->clock + 1, pcb->name, pcb->pid);
-    } else if (pcb->ioDuration > 0 && !pcb->ioDone && pcb->executedTime == pcb->ioStartTime) {
+    } else if (pcb->ioDuration > 0 && !pcb->ioStarted && pcb->executedTime == pcb->ioStartTime) {
         scheduler->running = NULL;
         pcb->state = STATE_WAITING;
         pcb->ioRemaining = pcb->ioDuration;
-        pcb->ioDone = 1;
+        pcb->ioStarted = 1;
         enqueue(&scheduler->waiting, pcb);
         printf("[t=%d] %s (%d) started I/O for %d unit(s)\n",
                scheduler->clock + 1, pcb->name, pcb->pid, pcb->ioDuration);
@@ -319,7 +333,10 @@ static int printReport(Scheduler *scheduler)
         if (anyKilled) {
             printf("%-14s ", "OK");
         }
-        int turnaround = pcb->completionTime;  // every process arrives at time 0
+        // every process arrives at time 0, so turnaround is the completion time.
+        // waiting = turnaround - CPU burst, so time spent in I/O counts as waiting;
+        // this matches the spec's expected output (e.g. chrome: 18 - 10 = 8, with 3 of it in I/O).
+        int turnaround = pcb->completionTime;
         printf("%-11d %-8d\n", turnaround, turnaround - pcb->burstTime);
     }
 
@@ -409,7 +426,7 @@ static int parseIoField(const char *text, int *value)
     return parseInt(text, value) && *value >= 0;
 }
 
-static int addProcess(Scheduler *scheduler, char *words[], int lineNumber)
+static AddResult addProcess(Scheduler *scheduler, char *words[], int lineNumber)
 {
     int pid;
     int burst;
@@ -418,32 +435,32 @@ static int addProcess(Scheduler *scheduler, char *words[], int lineNumber)
 
     if (strlen(words[0]) > NAME_LIMIT) {
         printf("Line %d: name must be at most %d characters.\n", lineNumber, NAME_LIMIT);
-        return 0;
+        return ADD_INVALID;
     }
     if (!parseInt(words[1], &pid) || pid <= 0) {
         printf("Line %d: PID must be a positive number.\n", lineNumber);
-        return 0;
+        return ADD_INVALID;
     }
     if (hashFind(scheduler, pid) != NULL) {
         printf("Line %d: PID %d is already used.\n", lineNumber, pid);
-        return 0;
+        return ADD_INVALID;
     }
     if (!parseInt(words[2], &burst) || burst <= 0) {
         printf("Line %d: burst time must be a positive number.\n", lineNumber);
-        return 0;
+        return ADD_INVALID;
     }
     if (!parseIoField(words[3], &ioStart) || !parseIoField(words[4], &ioDuration)) {
         printf("Line %d: I/O start and duration must be 0 or more (or '-').\n", lineNumber);
-        return 0;
+        return ADD_INVALID;
     }
     if (ioDuration > 0 && (ioStart <= 0 || ioStart >= burst)) {
         printf("Line %d: I/O start must be between 1 and %d (burst - 1).\n", lineNumber, burst - 1);
-        return 0;
+        return ADD_INVALID;
     }
 
     PCB *pcb = calloc(1, sizeof(PCB));
     if (pcb == NULL) {
-        return -1;
+        return ADD_NO_MEMORY;
     }
     strcpy(pcb->name, words[0]);
     pcb->pid = pid;
@@ -456,29 +473,29 @@ static int addProcess(Scheduler *scheduler, char *words[], int lineNumber)
     hashInsert(scheduler, pcb);
     enqueue(&scheduler->ready, pcb);
     scheduler->processCount++;
-    return 0;
+    return ADD_OK;
 }
 
-static int addKill(Scheduler *scheduler, char *words[], int lineNumber)
+static AddResult addKill(Scheduler *scheduler, char *words[], int lineNumber)
 {
     KillEvent event;
     if (!parseInt(words[1], &event.pid) || event.pid <= 0 || !parseInt(words[2], &event.time) || event.time < 0) {
         printf("Line %d: use KILL <pid> <time> with a positive PID and a time of 0 or more.\n", lineNumber);
-        return 0;
+        return ADD_INVALID;
     }
 
     if (scheduler->killCount == scheduler->killCapacity) {
         int newCapacity = (scheduler->killCapacity == 0) ? INITIAL_KILL_CAPACITY : scheduler->killCapacity * 2;
         KillEvent *grown = realloc(scheduler->kills, newCapacity * sizeof(KillEvent));
         if (grown == NULL) {
-            return -1;
+            return ADD_NO_MEMORY;
         }
         scheduler->kills = grown;
         scheduler->killCapacity = newCapacity;
     }
 
     scheduler->kills[scheduler->killCount++] = event;
-    return 0;
+    return ADD_OK;
 }
 
 // reads process and KILL lines until an empty line or end of input; returns -1 if memory ran out
@@ -507,7 +524,7 @@ static int readInput(Scheduler *scheduler)
             continue;
         }
 
-        int result;
+        AddResult result;
         if (strcmp(words[0], "KILL") == 0 && count == 3) {
             result = addKill(scheduler, words, lineNumber);
         } else if (count == 5) {
@@ -517,7 +534,7 @@ static int readInput(Scheduler *scheduler)
                    lineNumber);
             continue;
         }
-        if (result != 0) {
+        if (result == ADD_NO_MEMORY) {
             return -1;
         }
     }
@@ -552,7 +569,7 @@ int main(void)
 
     printf("Enter processes as: <name> <pid> <burst_time> <io_start_time> <io_duration>\n");
     printf("Enter kill events as: KILL <pid> <kill_time>\n");
-    printf("Finish with an empty line.\n");
+    printf("Input ends at the first empty line after a process, so enter KILL lines before it.\n");
 
     if (readInput(&scheduler) != 0) {
         printf("Memory allocation failed.\n");
